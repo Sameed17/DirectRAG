@@ -1,0 +1,9 @@
+numpy
+faiss-cpu
+rank-bm25
+sentence-transformers
+nltk
+torch
+transformers
+sacremoses
+streamlit
