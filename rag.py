@@ -1,7 +1,3 @@
-"""
-Simple RAG System for Clinical Notes
-"""
-
 import pickle
 from pathlib import Path
 import numpy as np
@@ -15,41 +11,15 @@ from typing import List, Dict, Tuple
 import os
 
 os.environ.setdefault("USE_SAFETENSORS", "1")
-
-
-# ============================================================================
-# Data Loading
-# ============================================================================
+MODEL_NAME = "microsoft/biogpt"
+# MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
 
 def load_data(data_path: str = "processed_data/processed_records.pkl") -> List[Dict]:
-    """Load clinical records."""
     path = Path(data_path)
-    
-    # If pickle doesn't exist, try JSON and convert
-    if not path.exists():
-        json_path = Path(str(path).replace('.pkl', '.json'))
-        if json_path.exists():
-            import json
-            with open(json_path, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-            # Save as pickle for next time
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, 'wb') as f:
-                pickle.dump(data, f)
-            return data
-        else:
-            raise FileNotFoundError(f"Data file not found: {path.resolve()}")
-    
     with open(path, 'rb') as f:
         return pickle.load(f)
-
-
-# ============================================================================
-# Chunking
-# ============================================================================
-
+    
 def chunk_text(text: str, max_tokens: int = 100) -> List[str]:
-    """Chunk text by sentences."""
     if not text.strip():
         return []
     
@@ -70,18 +40,12 @@ def chunk_text(text: str, max_tokens: int = 100) -> List[str]:
     
     return chunks if chunks else [text]
 
-
-# ============================================================================
-# Indexing
-# ============================================================================
-
 def build_indexes(
     data: List[Dict],
     index_dir: str = "indexes",
     embed_model_name: str = "all-mpnet-base-v2",
     chunk_size: int = 100
 ) -> Tuple[BM25Okapi, faiss.Index, np.ndarray, SentenceTransformer, List[Dict]]:
-    """Build BM25 and FAISS indexes."""
     index_dir = Path(index_dir)
     index_dir.mkdir(parents=True, exist_ok=True)
     
@@ -103,8 +67,6 @@ def build_indexes(
                 "record_id": record.get('record_id', f'doc_{doc_idx}'),
                 "text": chunk_text
             })
-    
-    print(f"[INDEX] Created {len(all_chunks)} chunks from {len(data)} documents")
     
     # BM25 index
     tokenized = [wordpunct_tokenize(t.lower()) for t in all_chunks]
@@ -135,7 +97,6 @@ def load_indexes(
     index_dir: str = "indexes",
     embed_model_name: str = "all-mpnet-base-v2"
 ) -> Tuple[BM25Okapi, faiss.Index, np.ndarray, SentenceTransformer, List[Dict], List[Dict]]:
-    """Load indexes."""
     index_dir = Path(index_dir)
     
     with open(index_dir / "bm25.pkl", 'rb') as f:
@@ -153,11 +114,6 @@ def load_indexes(
     
     return bm25, index, embeddings, model, chunk_metadata, original_records
 
-
-# ============================================================================
-# Retrieval
-# ============================================================================
-
 def retrieve(
     query: str,
     bm25: BM25Okapi,
@@ -169,7 +125,6 @@ def retrieve(
     top_k: int = 5,
     alpha: float = 0.5
 ) -> List[Dict]:
-    """Hybrid retrieval: BM25 + FAISS."""
     # BM25
     q_tokens = wordpunct_tokenize(query.lower())
     bm25_scores = bm25.get_scores(q_tokens)
@@ -214,18 +169,11 @@ def retrieve(
     
     return results
 
-
-# ============================================================================
-# Generation
-# ============================================================================
-
 _qa_pipeline = None
 _generative_model = None
 _generative_tokenizer = None
 
-
 def get_qa_pipeline():
-    """Initialize QA pipeline."""
     global _qa_pipeline
     if _qa_pipeline is None:
         device = 0 if torch.cuda.is_available() else -1
@@ -239,7 +187,6 @@ def get_qa_pipeline():
 
 
 def get_generative_model(model_name: str = "microsoft/biogpt"):
-    """Initialize generative model."""
     global _generative_model, _generative_tokenizer
     if _generative_model is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -255,8 +202,7 @@ def get_generative_model(model_name: str = "microsoft/biogpt"):
 
 
 def generate_with_llm(prompt: str, max_new_tokens: int = 200) -> str:
-    """Generate text with LLM."""
-    model, tokenizer = get_generative_model()
+    model, tokenizer = get_generative_model(model_name=MODEL_NAME)
     device = next(model.parameters()).device
     
     inputs = tokenizer(prompt, return_tensors="pt", truncation=True, max_length=1024)
@@ -284,16 +230,11 @@ def generate_with_llm(prompt: str, max_new_tokens: int = 200) -> str:
 
 
 def generate_answer(query: str, contexts: List[Dict]) -> Tuple[str, List[str]]:
-    """Extract + Generate answer."""
-    # Extract answer spans
     qa_pipe = get_qa_pipeline()
     candidates = []
     
     for ctx in contexts:
-        text = ctx.get('retrieved_chunk', ctx.get('full_text', ''))
-        if not text.strip() or len(text) > 512:
-            continue
-        
+        text = ctx.get('retrieved_chunk', ctx.get('full_text', ''))        
         out = qa_pipe(question=query, context=text[:512])
         if out.get('score', 0.0) > 0.05:
             candidates.append({
@@ -306,12 +247,10 @@ def generate_answer(query: str, contexts: List[Dict]) -> Tuple[str, List[str]]:
     
     candidates = sorted(candidates, key=lambda x: x['score'], reverse=True)[:3]
     
-    # Build comprehensive prompt for better generation
     evidence = "\n".join([f"{c['snippet']}" for c in candidates])
     prompt = f"Context:\n{evidence}\n\nQuestion: {query}\n\nAnswer:"
     generated = generate_with_llm(prompt, max_new_tokens=250)
-    provenance = [f"Confidence: {c['score']:.3f}" for c in candidates]
-    return generated, provenance
+    return generated
 
 def query(
     question: str,
@@ -320,7 +259,6 @@ def query(
     top_k: int = 5,
     alpha: float = 0.5
 ) -> Tuple[str, List[Dict]]:
-    """Main query function."""
     data = load_data(data_path)
     idx_dir = Path(index_dir)
     if (idx_dir / "bm25.pkl").exists() and (idx_dir / "faiss.bin").exists():
@@ -334,9 +272,8 @@ def query(
         chunk_metadata, original_records, top_k=top_k, alpha=alpha
     )
     
-    answer, _ = generate_answer(question, contexts)
+    answer = generate_answer(question, contexts)
     return answer, contexts
-
 
 if __name__ == "__main__":
     question = "What are the symptoms of heart failure?"
